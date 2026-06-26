@@ -1,0 +1,15 @@
+# Generated datamart (bronze/silver/gold) — rebuilt by the pipeline, not committed
+datamart/
+
+# pdf stuff
+Assignment 2.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Spark
+spark-warehouse/
+metastore_db/
+derby.log
