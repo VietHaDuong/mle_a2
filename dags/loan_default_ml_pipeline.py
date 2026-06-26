@@ -8,19 +8,26 @@ from airflow.operators.python import ShortCircuitOperator
 # The repository is mounted here inside every Airflow container (see docker-compose).
 PROJECT = '/opt/airflow/project'
 
-# Training needs an out-of-time split, so hold the model stage until a few months
-# of gold features have built up during the backfill.
-MIN_MONTHS = 3
+# Training needs an out-of-time split on *labelled* data. Labels are only known at
+# 6 months on book (MOB=6) and are stamped back to the application month, so the
+# label store stays empty until the backfill reaches the first maturity month
+# (~2023-07) and then gains one labelled application-month per run. Gate on the
+# number of labelled months, not feature months, so train/predict/monitor only
+# start once there is enough labelled history for a meaningful train/test split.
+MIN_MONTHS = 6
 
 
 def enough_history():
     import pandas as pd
 
-    features = os.path.join(PROJECT, 'datamart', 'gold', 'features')
-    if not os.path.exists(features):
+    labels = os.path.join(PROJECT, 'datamart', 'gold', 'labels')
+    if not os.path.exists(labels):
         return False
-    months = pd.read_parquet(features, columns=['snapshot_date'])['snapshot_date'].nunique()
-    print(f'gold features cover {months} months (need {MIN_MONTHS})')
+    try:
+        months = pd.read_parquet(labels, columns=['snapshot_date'])['snapshot_date'].nunique()
+    except Exception:
+        return False
+    print(f'gold labels cover {months} labelled months (need {MIN_MONTHS})')
     return months >= MIN_MONTHS
 
 
