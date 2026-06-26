@@ -138,6 +138,8 @@ def save_artifacts(fitted, results, best_params, best, train_df, test_df, featur
     with open(os.path.join(out_dir, 'metrics.json'), 'w') as f:
         json.dump({'best_model': best, 'best_params': best_params, 'models': results}, f, indent=2)
 
+    save_summary(results, best_params, best, out_dir)
+
     card = {
         'trained_at': datetime.now().isoformat(timespec='seconds'),
         'label_definition': 'default = overdue_amt > 0 at installment_num == 6 (MOB=6), anchored to application month',
@@ -157,6 +159,43 @@ def save_artifacts(fitted, results, best_params, best, train_df, test_df, featur
         json.dump(card, f, indent=2)
 
     _save_plots(fitted, results, test_df[feature_cols], test_df[LABEL], out_dir)
+
+
+METRIC_COLS = ['roc_auc', 'pr_auc', 'f1', 'precision', 'recall', 'accuracy']
+
+
+def _format_params(params):
+    return ', '.join(f'{k}={v}' for k, v in params.items())
+
+
+def save_summary(results, best_params, best, out_dir):
+    """Write the model comparison as a markdown table and a CSV alongside it."""
+    ranked = sorted(results, key=lambda n: results[n]['roc_auc'], reverse=True)
+
+    header = ['model'] + METRIC_COLS + ['hyperparameters']
+    lines = [
+        '# Model comparison (out-of-time test)',
+        '',
+        f'Best model: **{best}** (selected on roc_auc, tie-break pr_auc).',
+        '',
+        '| ' + ' | '.join(header) + ' |',
+        '|' + '---|' * len(header),
+    ]
+    for name in ranked:
+        label = f'{name} (best)' if name == best else name
+        scores = [f"{results[name][m]:.3f}" for m in METRIC_COLS]
+        row = [label] + scores + [_format_params(best_params[name])]
+        lines.append('| ' + ' | '.join(row) + ' |')
+    with open(os.path.join(out_dir, 'summary.md'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+
+    rows = []
+    for name in ranked:
+        row = {'model': name, 'is_best': name == best}
+        row.update({m: results[name][m] for m in METRIC_COLS})
+        row['hyperparameters'] = _format_params(best_params[name])
+        rows.append(row)
+    pd.DataFrame(rows).to_csv(os.path.join(out_dir, 'summary.csv'), index=False)
 
 
 def _save_plots(fitted, results, X_test, y_test, out_dir):
