@@ -13,14 +13,13 @@ from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler, OneHotEncoder
-from sklearn.linear_model import LogisticRegression
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.svm import SVC
-from sklearn.calibration import CalibratedClassifierCV
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
 from sklearn.metrics import (
     roc_auc_score, average_precision_score, f1_score, precision_score,
     recall_score, accuracy_score, confusion_matrix, roc_curve, precision_recall_curve,
 )
+
+from utils.models import all_specs
 
 KEYS = ['Customer_ID', 'snapshot_date']
 CATEGORICAL = ['Occupation', 'Credit_Mix', 'Payment_of_Min_Amount', 'Payment_Behaviour']
@@ -68,17 +67,27 @@ def build_preprocessor(numeric_cols, categorical_cols):
     ])
 
 
-def build_models(numeric_cols, categorical_cols):
-    def pipe(clf):
-        return Pipeline([('pre', build_preprocessor(numeric_cols, categorical_cols)), ('clf', clf)])
+def build_search(spec, numeric_cols, categorical_cols, cv):
+    """Wrap a model spec in its preprocessor and a cross-validated search."""
+    pipe = Pipeline([
+        ('pre', build_preprocessor(numeric_cols, categorical_cols)),
+        ('clf', spec['estimator']),
+    ])
+    common = dict(scoring='roc_auc', cv=cv, n_jobs=-1, refit=True)
+    if spec.get('search') == 'random':
+        return RandomizedSearchCV(
+            pipe, spec['param_grid'],
+            n_iter=spec.get('n_iter', 20), random_state=42, **common)
+    return GridSearchCV(pipe, spec['param_grid'], **common)
 
-    return {
-        'logistic_regression': pipe(LogisticRegression(class_weight='balanced', max_iter=1000)),
-        'random_forest': pipe(RandomForestClassifier(
-            n_estimators=300, class_weight='balanced', random_state=42, n_jobs=-1)),
-        'svm': pipe(CalibratedClassifierCV(
-            SVC(class_weight='balanced', random_state=42), ensemble=False)),
-    }
+
+def clean_params(params):
+    """Drop the pipeline step prefixes so the saved params read cleanly."""
+    out = {}
+    for key, value in params.items():
+        name = key.replace('clf__estimator__', '').replace('clf__', '')
+        out[name] = value
+    return out
 
 
 def evaluate(model, X, y):
@@ -95,25 +104,31 @@ def evaluate(model, X, y):
     }
 
 
-def train_and_select(train_df, test_df, cutoff, out_dir):
+def train_and_select(train_df, test_df, cutoff, out_dir, cv=3):
     numeric_cols, categorical_cols = feature_columns(train_df)
     feature_cols = numeric_cols + categorical_cols
 
     X_train, y_train = train_df[feature_cols], train_df[LABEL]
     X_test, y_test = test_df[feature_cols], test_df[LABEL]
 
-    fitted, results = {}, {}
-    for name, model in build_models(numeric_cols, categorical_cols).items():
-        model.fit(X_train, y_train)
-        fitted[name] = model
-        results[name] = evaluate(model, X_test, y_test)
+    fitted, results, best_params = {}, {}, {}
+    for spec in all_specs():
+        name = spec['name']
+        print(f'tuning {name} ...')
+        search = build_search(spec, numeric_cols, categorical_cols, cv)
+        search.fit(X_train, y_train)
+
+        fitted[name] = search.best_estimator_
+        results[name] = evaluate(search.best_estimator_, X_test, y_test)
+        best_params[name] = clean_params(search.best_params_)
+        print(f"  cv roc_auc={search.best_score_:.3f}  best params={best_params[name]}")
 
     best = max(results, key=lambda n: (results[n]['roc_auc'], results[n]['pr_auc']))
-    save_artifacts(fitted, results, best, train_df, test_df, feature_cols, cutoff, out_dir)
+    save_artifacts(fitted, results, best_params, best, train_df, test_df, feature_cols, cutoff, out_dir)
     return results, best
 
 
-def save_artifacts(fitted, results, best, train_df, test_df, feature_cols, cutoff, out_dir):
+def save_artifacts(fitted, results, best_params, best, train_df, test_df, feature_cols, cutoff, out_dir):
     os.makedirs(out_dir, exist_ok=True)
 
     for name, model in fitted.items():
@@ -121,7 +136,7 @@ def save_artifacts(fitted, results, best, train_df, test_df, feature_cols, cutof
     shutil.copyfile(os.path.join(out_dir, f'{best}.pkl'), os.path.join(out_dir, 'best_model.pkl'))
 
     with open(os.path.join(out_dir, 'metrics.json'), 'w') as f:
-        json.dump({'best_model': best, 'models': results}, f, indent=2)
+        json.dump({'best_model': best, 'best_params': best_params, 'models': results}, f, indent=2)
 
     card = {
         'trained_at': datetime.now().isoformat(timespec='seconds'),
@@ -130,6 +145,7 @@ def save_artifacts(fitted, results, best, train_df, test_df, feature_cols, cutof
         'oot_cutoff': str(cutoff),
         'selection_metric': 'roc_auc (tie-break pr_auc)',
         'best_model': best,
+        'best_hyperparameters': best_params,
         'n_train': int(len(train_df)),
         'n_test': int(len(test_df)),
         'train_positive_rate': round(float(train_df[LABEL].mean()), 4),
