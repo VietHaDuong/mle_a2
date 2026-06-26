@@ -1,6 +1,7 @@
 numpy
 pandas
 pyspark
+pyarrow
 matplotlib
 jupyterlab
 scikit-learn
