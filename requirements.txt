@@ -6,3 +6,4 @@ matplotlib
 jupyterlab
 scikit-learn
 seaborn
+xgboost

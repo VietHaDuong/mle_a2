@@ -17,4 +17,5 @@ RUN pip install --no-cache-dir \
     scikit-learn \
     pyarrow \
     matplotlib \
-    seaborn
+    seaborn \
+    xgboost

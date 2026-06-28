@@ -120,8 +120,15 @@ def train_and_select(train_df, test_df, cutoff, out_dir, cv=3):
 
         fitted[name] = search.best_estimator_
         results[name] = evaluate(search.best_estimator_, X_test, y_test)
+        # Overfit diagnostic: compare train-fold and cross-val roc_auc against the
+        # out-of-time test. A large train-minus-OOT gap means the model memorised the
+        # past instead of generalising — watched most closely for the boosted trees.
+        results[name]['train_roc_auc'] = evaluate(search.best_estimator_, X_train, y_train)['roc_auc']
+        results[name]['cv_roc_auc'] = float(search.best_score_)
+        results[name]['roc_auc_gap'] = results[name]['train_roc_auc'] - results[name]['roc_auc']
         best_params[name] = clean_params(search.best_params_)
-        print(f"  cv roc_auc={search.best_score_:.3f}  best params={best_params[name]}")
+        print(f"  cv roc_auc={search.best_score_:.3f}  oot roc_auc={results[name]['roc_auc']:.3f}  "
+              f"train-oot gap={results[name]['roc_auc_gap']:.3f}  best params={best_params[name]}")
 
     best = max(results, key=lambda n: (results[n]['roc_auc'], results[n]['pr_auc']))
     save_artifacts(fitted, results, best_params, best, train_df, test_df, feature_cols, cutoff, out_dir)
@@ -172,11 +179,15 @@ def save_summary(results, best_params, best, out_dir):
     """Write the model comparison as a markdown table and a CSV alongside it."""
     ranked = sorted(results, key=lambda n: results[n]['roc_auc'], reverse=True)
 
-    header = ['model'] + METRIC_COLS + ['hyperparameters']
+    extra_cols = ['train_roc_auc', 'roc_auc_gap']
+    header = ['model'] + METRIC_COLS + extra_cols + ['hyperparameters']
     lines = [
         '# Model comparison (out-of-time test)',
         '',
         f'Best model: **{best}** (selected on roc_auc, tie-break pr_auc).',
+        '',
+        'train_roc_auc and roc_auc_gap (train minus OOT roc_auc) are an overfit check: '
+        'a small gap means the out-of-time score generalises rather than being memorised.',
         '',
         '| ' + ' | '.join(header) + ' |',
         '|' + '---|' * len(header),
@@ -184,7 +195,8 @@ def save_summary(results, best_params, best, out_dir):
     for name in ranked:
         label = f'{name} (best)' if name == best else name
         scores = [f"{results[name][m]:.3f}" for m in METRIC_COLS]
-        row = [label] + scores + [_format_params(best_params[name])]
+        extra = [f"{results[name].get(c, float('nan')):.3f}" for c in extra_cols]
+        row = [label] + scores + extra + [_format_params(best_params[name])]
         lines.append('| ' + ' | '.join(row) + ' |')
     with open(os.path.join(out_dir, 'summary.md'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
@@ -193,6 +205,9 @@ def save_summary(results, best_params, best, out_dir):
     for name in ranked:
         row = {'model': name, 'is_best': name == best}
         row.update({m: results[name][m] for m in METRIC_COLS})
+        row['train_roc_auc'] = results[name].get('train_roc_auc')
+        row['cv_roc_auc'] = results[name].get('cv_roc_auc')
+        row['roc_auc_gap'] = results[name].get('roc_auc_gap')
         row['hyperparameters'] = _format_params(best_params[name])
         rows.append(row)
     pd.DataFrame(rows).to_csv(os.path.join(out_dir, 'summary.csv'), index=False)

@@ -1,6 +1,6 @@
-from . import logistic_regression, random_forest, svm
+from . import logistic_regression, random_forest, svm, xgboost
 
-ALL = [logistic_regression, random_forest, svm]
+ALL = [logistic_regression, random_forest, svm, xgboost]
 
 
 def all_specs():
